@@ -548,6 +548,7 @@ class Rental(TimeStampedModel):
                         # Dipakai ulang oleh receiver pre_save/post_save agar
                         # tidak ada SELECT state sebelumnya yang kedua.
                         self._db_previous_status = previous_state['status']
+                        self._db_previous_vehicle_id = previous_state['vehicle_id']
                         self._db_previous_additional_fee = previous_state['additional_fee']
                         self._db_previous_additional_fee_description = previous_state['additional_fee_description']
                         self._previous_state_loaded = True

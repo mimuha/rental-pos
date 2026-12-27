@@ -4,7 +4,7 @@ from datetime import date, datetime, time as dt_time, timedelta
 from datetime import timezone as dt_timezone
 
 from django.contrib import admin
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
@@ -89,7 +89,13 @@ def _localize_wall_time(naive_value, tz):
     return naive_value.replace(tzinfo=tz)
 
 
+def _require_view_rental(request):
+    if not admin.site.get_model_admin(Rental).has_view_permission(request):
+        raise PermissionDenied
+
+
 def booking_calendar(request):
+    _require_view_rental(request)
     context = admin.site.each_context(request)
     context.update({
         'title': 'Kalender Booking',
@@ -109,6 +115,7 @@ def booking_calendar(request):
 
 
 def booking_calendar_events(request):
+    _require_view_rental(request)
     start_date = _parse_date(request.GET.get('start'), timezone.localdate().replace(day=1))
     end_date = _parse_date(request.GET.get('end'), start_date + timedelta(days=42))
     vehicle_id = request.GET.get('vehicle') or ''
@@ -178,7 +185,7 @@ def booking_calendar_events(request):
                 'start': rental_start.isoformat(),
                 'end': rental_end.isoformat(),
                 'allDay': True,
-                'editable': True,
+                'editable': kind != 'completed',
                 'classNames': ['bk-event', f'bk-event--{kind}'],
                 'extendedProps': {
                     'type': 'rental',
@@ -289,6 +296,9 @@ def booking_calendar_events(request):
 
 @require_POST
 def booking_calendar_reschedule(request):
+    if not request.user.has_perm('rentals.change_rental'):
+        return JsonResponse({'ok': False, 'error': 'Anda tidak diizinkan mengubah jadwal.'}, status=403)
+
     try:
         payload = json.loads(request.body.decode('utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -302,6 +312,8 @@ def booking_calendar_reschedule(request):
     rental = get_object_or_404(Rental, pk=int(match.group(1)))
     if rental.status == Rental.Status.CANCELLED:
         return JsonResponse({'ok': False, 'error': 'Booking yang dibatalkan tidak dapat di-reschedule.'}, status=400)
+    if rental.status == Rental.Status.COMPLETED:
+        return JsonResponse({'ok': False, 'error': 'Order yang sudah selesai tidak dapat digeser.'}, status=400)
     new_start_date = _parse_date(payload.get('start'), None)
     if new_start_date is None:
         return JsonResponse({'ok': False, 'error': 'Tanggal mulai tidak valid.'}, status=400)
@@ -327,11 +339,16 @@ def booking_calendar_reschedule(request):
         new_start.astimezone(dt_timezone.utc) + duration
     ).astimezone(current_tz)
 
+    changed_fields = ['start_at', 'expected_return_at', 'updated_at']
+    if rental.returned_at:
+        # Durasi tagihan memakai waktu kembali, jadi harus ikut bergeser.
+        rental.returned_at += new_start - original_start
+        changed_fields.append('returned_at')
     rental.start_at = new_start
     rental.expected_return_at = new_end
 
     try:
-        rental.save(update_fields=['start_at', 'expected_return_at', 'updated_at'])
+        rental.save(update_fields=changed_fields)
     except ValidationError as exc:
         message = '; '.join(
             item

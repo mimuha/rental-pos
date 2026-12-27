@@ -52,13 +52,13 @@
             <p class="dash-kpi__note dash-tone--neutral">Pendapatan dikurangi pengeluaran</p>
         </article>
         <article class="dash-card dash-kpi">
-            <p class="dash-kpi__label">Belum dibayar (order aktif)</p>
+            <p class="dash-kpi__label">Belum dibayar</p>
             <p class="dash-kpi__value{% if outstanding_count %} dash-tone--bad{% endif %}">{{ outstanding_full }}</p>
             <p class="dash-kpi__note">
                 {% if outstanding_count %}
-                    <a href="{% url 'admin:rentals_rental_changelist' %}?status__exact=active">{{ outstanding_count }} order &middot; Lihat daftar</a>
+                    <a href="{% url 'admin:rentals_rental_changelist' %}?status__in=active,completed">{{ outstanding_count }} order &middot; Lihat daftar</a>
                 {% else %}
-                    <span class="dash-tone--neutral">Semua order aktif lunas</span>
+                    <span class="dash-tone--neutral">Semua order lunas</span>
                 {% endif %}
             </p>
         </article>

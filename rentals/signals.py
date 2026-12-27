@@ -24,6 +24,32 @@ def _build_description(instance):
     return instance.additional_fee_description or f'Biaya tambahan order {instance.invoice_number} ({instance.customer.full_name})'
 
 
+EXPENSE_STATUS_BY_RENTAL = {
+    Rental.Status.DRAFT: OtherExpense.Status.PLANNED,
+    Rental.Status.ACTIVE: OtherExpense.Status.IN_PROGRESS,
+    Rental.Status.COMPLETED: OtherExpense.Status.COMPLETED,
+    Rental.Status.CANCELLED: OtherExpense.Status.CANCELLED,
+}
+
+
+def _release_previous_vehicle(instance, update_fields):
+    """Order aktif yang pindah unit harus melepas unit lama."""
+    previous_vehicle_id = getattr(instance, '_db_previous_vehicle_id', None)
+    if (
+        previous_vehicle_id in (None, instance.vehicle_id)
+        or getattr(instance, '_db_previous_status', _UNSET) != Rental.Status.ACTIVE
+        or not (update_fields is None or {'vehicle', 'vehicle_id'} & update_fields)
+    ):
+        return
+
+    Vehicle.objects.filter(
+        pk=previous_vehicle_id,
+        status=Vehicle.Status.RENTED,
+    ).exclude(rentals__status=Rental.Status.ACTIVE).update(status=Vehicle.Status.AVAILABLE)
+    if instance.status == Rental.Status.ACTIVE:
+        Vehicle.objects.filter(pk=instance.vehicle_id).update(status=Vehicle.Status.RENTED)
+
+
 def _sync_status(instance):
     if instance.status == Rental.Status.ACTIVE:
         instance.other_expenses.filter(
@@ -146,12 +172,14 @@ def handle_rental_other_expenses(sender, instance, created, **kwargs):
                     expense_date=instance.start_at or timezone.now(),
                     description=description,
                     total_cost=instance.additional_fee,
-                    status=OtherExpense.Status.PLANNED,
+                    status=EXPENSE_STATUS_BY_RENTAL[instance.status],
                     reference_number=f'dari {instance.invoice_number} ({instance.customer.full_name})',
                     payee=instance.customer.full_name,
                 )
         elif linked_expense:
             linked_expense.delete()
+
+    _release_previous_vehicle(instance, update_fields)
 
     if status_changed:
         _sync_status(instance)

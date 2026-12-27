@@ -228,7 +228,18 @@ def get_draft_rentals():
     )
 
 
-def get_attention_items(maintenance_count=0, now=None, active_rentals=None, draft_rentals=None):
+def get_completed_rentals():
+    return list(
+        Rental.objects.filter(status=Rental.Status.COMPLETED)
+        .select_related('customer', 'vehicle')
+        .prefetch_related('payments')
+        .order_by('expected_return_at')
+    )
+
+
+def get_attention_items(
+    maintenance_count=0, now=None, active_rentals=None, draft_rentals=None, completed_rentals=None,
+):
     """Hal yang butuh tindakan kasir: telat kembali, belum lunas, draf, perawatan.
 
     Mengembalikan struktur dict/list biasa agar aman disimpan di cache.
@@ -238,6 +249,8 @@ def get_attention_items(maintenance_count=0, now=None, active_rentals=None, draf
         active_rentals = get_active_rentals()
     if draft_rentals is None:
         draft_rentals = get_draft_rentals()
+    if completed_rentals is None:
+        completed_rentals = get_completed_rentals()
 
     def rental_item(rental, detail, action_label, action_url):
         return {
@@ -255,7 +268,11 @@ def get_attention_items(maintenance_count=0, now=None, active_rentals=None, draf
         rental for rental in active_rentals
         if rental.expected_return_at and rental.expected_return_at < now
     ]
-    unpaid = [rental for rental in active_rentals if rental.remaining_amount > 0]
+    # Order selesai yang belum lunas tetap piutang.
+    unpaid = [
+        rental for rental in [*active_rentals, *completed_rentals]
+        if rental.remaining_amount > 0
+    ]
     soon = now + timedelta(days=AGENDA_DAYS)
     drafts = [rental for rental in draft_rentals if rental.start_at and rental.start_at <= soon]
 

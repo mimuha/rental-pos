@@ -19,7 +19,9 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .admin import RentalAdmin, rental_admin_app_index
-from .dashboard import apply_rental_menu_groups, get_dashboard_context, group_rental_menu
+from .dashboard import (
+    apply_rental_menu_groups, get_attention_items, get_dashboard_context, group_rental_menu,
+)
 from .forms import RupiahField, RupiahWidget
 from .middleware import LoginRateLimitMiddleware
 from .models import (
@@ -1625,3 +1627,120 @@ class AuthPageTests(TestCase):
         self.assertContains(response, 'Anda sudah keluar')
         self.assertContains(response, 'Masuk kembali')
         self.assertNotContains(response, 'var timeoutSec')
+
+
+@override_settings(SECURE_SSL_REDIRECT=False, DASHBOARD_CACHE_SECONDS=0)
+class SevereBugRegressionTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = get_user_model().objects.create_superuser('bugadmin', 'b@example.com', 'sandi-uji-123')
+        self.client.force_login(self.user)
+        self.customer = Customer.objects.create(
+            full_name='Uji Bug', identity_number='ID-BUG', phone_number='0812', address='Bandung',
+        )
+        self.category = VehicleCategory.objects.create(name='MPV Bug')
+        self.vehicle = self.make_vehicle('B1BUG')
+
+    def make_vehicle(self, plate):
+        return Vehicle.objects.create(
+            category=self.category, plate_number=plate, brand='Toyota', model='Avanza', year=2024,
+            transmission=Vehicle.Transmission.MANUAL, fuel_type=Vehicle.FuelType.GASOLINE,
+            daily_rate=Decimal('100000'), odometer=10,
+        )
+
+    def make_rental(self, **kwargs):
+        start = timezone.make_aware(datetime(2030, 3, 1, 9))
+        return Rental.objects.create(
+            customer=self.customer, vehicle=self.vehicle, start_at=start,
+            expected_return_at=start + timedelta(days=2), start_odometer=10,
+            daily_rate=Decimal('100000'), **kwargs,
+        )
+
+    def set_status(self, rental, status):
+        rental.status = status
+        rental.save(update_fields=['status', 'updated_at'])
+
+    def reschedule(self, rental):
+        return self.client.post(
+            reverse('admin:rental_booking_calendar_reschedule'),
+            data=json.dumps({'event_id': f'rental-{rental.pk}', 'start': '2030-03-10'}),
+            content_type='application/json',
+        )
+
+    def test_successful_logins_with_next_are_not_rate_limited(self):
+        data = {'username': 'bugadmin', 'password': 'sandi-uji-123', 'next': '/admin/rentals/rental/'}
+        for _ in range(7):
+            self.client.logout()
+            response = self.client.post(reverse('admin:login'), data)
+            self.assertEqual(response.status_code, 302)
+
+    def test_staff_without_permission_cannot_use_custom_views(self):
+        rental = self.make_rental()
+        photo = VehiclePhoto.objects.create(vehicle=self.vehicle, url='https://example.com/a.jpg')
+        self.client.force_login(get_user_model().objects.create_user(
+            'noperm', password='sandi-uji-123', is_staff=True,
+        ))
+
+        self.assertEqual(self.reschedule(rental).status_code, 403)
+        for name in ('rental_booking_calendar', 'rental_booking_calendar_events',
+                     'rental_financial_report', 'rental_financial_report_export'):
+            self.assertEqual(self.client.get(reverse(f'admin:{name}')).status_code, 403, name)
+        for name in ('vehicle_photo_delete', 'vehicle_photo_update_order'):
+            url = reverse(f'admin:{name}', args=[self.vehicle.pk, photo.pk])
+            self.assertEqual(self.client.post(url, {'order': 2}).status_code, 403, name)
+        url = reverse('admin:vehicle_photo_upload', args=[self.vehicle.pk])
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.assertTrue(VehiclePhoto.objects.filter(pk=photo.pk).exists())
+
+    def test_completed_rental_cannot_be_rescheduled(self):
+        rental = self.make_rental()
+        self.set_status(rental, Rental.Status.ACTIVE)
+        self.set_status(rental, Rental.Status.COMPLETED)
+        self.assertEqual(self.reschedule(rental).status_code, 400)
+
+    def test_reschedule_moves_return_time_with_the_booking(self):
+        rental = self.make_rental()
+        rental.returned_at = rental.expected_return_at
+        rental.save()
+        total = rental.total_amount
+
+        self.assertEqual(self.reschedule(rental).status_code, 200)
+
+        rental.refresh_from_db()
+        self.assertEqual(rental.returned_at, rental.expected_return_at)
+        self.assertEqual(rental.total_amount, total)
+
+    def test_fee_added_later_follows_rental_status(self):
+        rental = self.make_rental()
+        self.set_status(rental, Rental.Status.ACTIVE)
+        rental.additional_fee = Decimal('50000')
+        rental.save()
+        self.assertEqual(rental.other_expenses.get().status, OtherExpense.Status.IN_PROGRESS)
+
+        self.set_status(rental, Rental.Status.COMPLETED)
+        self.assertEqual(rental.other_expenses.get().status, OtherExpense.Status.COMPLETED)
+
+    def test_swapping_vehicle_on_active_rental_moves_rented_status(self):
+        other = self.make_vehicle('B2BUG')
+        rental = self.make_rental()
+        self.set_status(rental, Rental.Status.ACTIVE)
+
+        rental.vehicle = other
+        rental.save()
+
+        self.vehicle.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(self.vehicle.status, Vehicle.Status.AVAILABLE)
+        self.assertEqual(other.status, Vehicle.Status.RENTED)
+
+    def test_unpaid_completed_rental_stays_in_outstanding(self):
+        rental = self.make_rental()
+        self.set_status(rental, Rental.Status.ACTIVE)
+        self.set_status(rental, Rental.Status.COMPLETED)
+
+        attention = get_attention_items()
+
+        self.assertEqual(attention['unpaid_count'], 1)
+        self.assertEqual(attention['outstanding_total'], Decimal('200000'))
+        url = reverse('admin:rentals_rental_changelist') + '?status__in=active,completed'
+        self.assertContains(self.client.get(url), rental.invoice_number)

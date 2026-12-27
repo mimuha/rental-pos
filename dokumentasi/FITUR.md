@@ -64,6 +64,7 @@ Halaman utama menampilkan ringkasan bulan berjalan:
 - Klik tanggal untuk tambah rental baru (diarahkan ke form dengan tanggal terisi)
 - **Drag & drop** untuk mengubah jadwal rental
 - Color legend: rental aktif, draf (abu-abu, tidak memblokir), maintenance, ketersediaan
+- Order yang sudah selesai tidak dapat digeser; menggeser order lain ikut menggeser waktu kembali bila sudah diisi
 
 ## Maintenance Kendaraan
 
@@ -90,6 +91,7 @@ Halaman utama menampilkan ringkasan bulan berjalan:
 - Rincian transaksi: pembayaran, biaya lain, maintenance
 - Tabel interaktif: sorting, pencarian
 - **Export CSV** untuk pemrosesan eksternal
+- Akses halaman ini butuh izin lihat pembayaran, biaya lain, dan maintenance; kalender butuh izin lihat order (ubah jadwal: izin ubah order); foto kendaraan butuh izin ubah kendaraan
 
 ## Navigasi Sidebar
 
@@ -126,7 +128,7 @@ Halaman utama menampilkan ringkasan bulan berjalan:
 ## Dashboard
 
 - Tombol aksi cepat: Order rental, Pembayaran, Maintenance.
-- Kartu uang: Pendapatan dan Pengeluaran (dibanding bulan sebelumnya), Laba bersih, dan Belum dibayar (order aktif).
+- Kartu uang: Pendapatan dan Pengeluaran (dibanding bulan sebelumnya), Laba bersih, dan Belum dibayar (order aktif dan order selesai yang belum lunas).
 - Grafik 6 bulan pendapatan vs pengeluaran, dengan tampilan tabel.
 - Armada: utilisasi = hari tersewa / (jumlah kendaraan x hari dalam bulan); draf dan order dibatalkan tidak dihitung.
 - Agenda 7 hari ke depan: pengambilan, pengembalian, draf, dan perawatan.

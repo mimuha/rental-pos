@@ -3,7 +3,7 @@ import json
 
 from django.contrib import admin
 from django.contrib.admin.models import ADDITION, CHANGE, DELETION, LogEntry
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, get_object_or_404
 from django.template.response import TemplateResponse
@@ -832,7 +832,20 @@ def _date_range_bounds(start_date, end_date):
     return start, end
 
 
+def _require_report_permission(request):
+    for model in (Payment, OtherExpense, VehicleMaintenance):
+        if not admin.site.get_model_admin(model).has_view_permission(request):
+            raise PermissionDenied
+
+
+def _photo_permission_error(request):
+    if request.user.has_perm('rentals.change_vehicle'):
+        return None
+    return JsonResponse({'ok': False, 'error': 'Tidak diizinkan.'}, status=403)
+
+
 def financial_report(request):
+    _require_report_permission(request)
     start_date, end_date = parse_date_range(request)
     start_dt, end_dt = _date_range_bounds(start_date, end_date)
 
@@ -909,6 +922,7 @@ def financial_report(request):
 
 
 def financial_report_csv(request):
+    _require_report_permission(request)
     start_date, end_date = parse_date_range(request)
     start_dt, end_dt = _date_range_bounds(start_date, end_date)
 
@@ -982,6 +996,9 @@ from django.urls import path
 
 @require_POST
 def vehicle_photo_upload(request, vehicle_id):
+    denied = _photo_permission_error(request)
+    if denied:
+        return denied
     vehicle = get_object_or_404(Vehicle, pk=vehicle_id)
     count = VehiclePhoto.objects.filter(vehicle=vehicle).count()
     if count >= 5:
@@ -1015,6 +1032,9 @@ def vehicle_photo_upload(request, vehicle_id):
 
 @require_POST
 def vehicle_photo_delete(request, vehicle_id, photo_id):
+    denied = _photo_permission_error(request)
+    if denied:
+        return denied
     vehicle = get_object_or_404(Vehicle, pk=vehicle_id)
     photo = get_object_or_404(VehiclePhoto, pk=photo_id, vehicle=vehicle)
     photo.delete()
@@ -1023,6 +1043,9 @@ def vehicle_photo_delete(request, vehicle_id, photo_id):
 
 @require_POST
 def vehicle_photo_update_order(request, vehicle_id, photo_id):
+    denied = _photo_permission_error(request)
+    if denied:
+        return denied
     vehicle = get_object_or_404(Vehicle, pk=vehicle_id)
     photo = get_object_or_404(VehiclePhoto, pk=photo_id, vehicle=vehicle)
     new_order = request.POST.get("order")

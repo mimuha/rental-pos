@@ -30,7 +30,9 @@ class LoginRateLimitMiddleware:
 
             response = self.get_response(request)
 
-            if response.status_code == 302 and response.get('Location', '').endswith('/admin/'):
+            # Admin menampilkan ulang form (200) bila gagal; redirect berarti
+            # berhasil, ke mana pun tujuan `next`-nya.
+            if response.status_code == 302:
                 safe_cache_delete(cache_key)
                 safe_cache_delete(block_key)
             else:
