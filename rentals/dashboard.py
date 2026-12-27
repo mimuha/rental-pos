@@ -2,8 +2,11 @@ from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
-from django.db.models import Count, Q, Sum
-from django.db.models.functions import TruncMonth
+from django.db.models import (
+    Count, DecimalField, DurationField, ExpressionWrapper, F, FloatField, Func,
+    OuterRef, Q, Subquery, Sum, Value,
+)
+from django.db.models.functions import Cast, Ceil, Coalesce, Greatest, TruncMonth
 from django.urls import reverse
 from django.utils import timezone
 
@@ -228,9 +231,49 @@ def get_draft_rentals():
     )
 
 
-def get_completed_rentals():
+class _DurationSeconds(Func):
+    template = 'EXTRACT(EPOCH FROM %(expressions)s)'
+    output_field = FloatField()
+
+    def as_sqlite(self, compiler, connection, **extra_context):
+        # SQLite menyimpan selisih waktu sebagai mikrodetik.
+        return self.as_sql(
+            compiler, connection, template='(%(expressions)s / 1000000.0)', **extra_context,
+        )
+
+
+def get_unpaid_completed_rentals():
+    """Order selesai yang belum lunas, disaring di database.
+
+    Tanpa saringan ini seluruh riwayat order dimuat tiap dashboard dihitung.
+    Saringannya sengaja longgar (selisih pecahan Rupiah ikut lolos); penentu
+    akhirnya tetap `Rental.remaining_amount`.
+    """
+    money = DecimalField(max_digits=18, decimal_places=2)
+    paid = (
+        Payment.objects.filter(rental=OuterRef('pk'))
+        .order_by()
+        .values('rental')
+        .annotate(total=Sum('amount'))
+        .values('total')
+    )
+    duration = ExpressionWrapper(
+        Coalesce('returned_at', 'expected_return_at') - F('start_at'),
+        output_field=DurationField(),
+    )
+    days = Cast(
+        Greatest(Ceil(_DurationSeconds(duration) / 86400.0), Value(1.0), output_field=FloatField()),
+        output_field=money,
+    )
+    balance = ExpressionWrapper(
+        F('daily_rate') * days + F('additional_fee') - F('discount_amount')
+        - Coalesce(Subquery(paid), Value(Decimal('0')), output_field=money),
+        output_field=money,
+    )
     return list(
         Rental.objects.filter(status=Rental.Status.COMPLETED)
+        .alias(balance=balance)
+        .filter(balance__gt=Decimal('0'))
         .select_related('customer', 'vehicle')
         .prefetch_related('payments')
         .order_by('expected_return_at')
@@ -250,7 +293,7 @@ def get_attention_items(
     if draft_rentals is None:
         draft_rentals = get_draft_rentals()
     if completed_rentals is None:
-        completed_rentals = get_completed_rentals()
+        completed_rentals = get_unpaid_completed_rentals()
 
     def rental_item(rental, detail, action_label, action_url):
         return {
@@ -397,11 +440,15 @@ def get_money_series(year, month):
 
     income = by_month(Payment.objects.all(), 'payment_date', 'amount')
     maintenance = by_month(
-        VehicleMaintenance.objects.exclude(status=VehicleMaintenance.Status.CANCELLED),
+        VehicleMaintenance.objects.exclude(status__in=[
+            VehicleMaintenance.Status.PLANNED, VehicleMaintenance.Status.CANCELLED,
+        ]),
         'maintenance_date', 'total_cost',
     )
     other = by_month(
-        OtherExpense.objects.exclude(status=OtherExpense.Status.CANCELLED),
+        OtherExpense.objects.exclude(status__in=[
+            OtherExpense.Status.PLANNED, OtherExpense.Status.CANCELLED,
+        ]),
         'expense_date', 'total_cost',
     )
 

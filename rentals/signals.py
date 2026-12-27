@@ -1,4 +1,4 @@
-from django.db.models.signals import post_save, pre_save
+from django.db.models.signals import post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.utils import timezone
 
@@ -64,6 +64,7 @@ def _sync_status(instance):
         ).update(status=OtherExpense.Status.COMPLETED)
         Vehicle.objects.filter(
             pk=instance.vehicle_id,
+            status=Vehicle.Status.RENTED,
         ).update(status=Vehicle.Status.AVAILABLE)
     elif instance.status == Rental.Status.CANCELLED:
         instance.other_expenses.filter(
@@ -102,6 +103,14 @@ def capture_rental_previous_state(sender, instance, **kwargs):
     instance._db_previous_status = previous['status']
     instance._db_previous_additional_fee = previous['additional_fee']
     instance._db_previous_additional_fee_description = previous['additional_fee_description']
+
+
+@receiver(pre_delete, sender=Rental)
+def remove_planned_auto_expense(sender, instance, **kwargs):
+    instance.other_expenses.filter(
+        expense_type__name=EXPENSE_TYPE_NAME,
+        status=OtherExpense.Status.PLANNED,
+    ).delete()
 
 
 @receiver(post_save, sender=Rental)

@@ -85,26 +85,22 @@
         input.setSelectionRange(position, position);
     }
 
-    function init() {
-        var inputs = document.querySelectorAll('input.rupiah-input');
-        Array.prototype.forEach.call(inputs, function (input) {
-            input.addEventListener('input', function () {
-                formatInput(input);
-            });
-            input.addEventListener('blur', function () {
-                input.value = format(input.value);
-            });
-        });
+    function isMoneyInput(element) {
+        return Boolean(element && element.matches && element.matches('input.rupiah-input'));
     }
+
+    // Didelegasikan ke document supaya input yang dibuat belakangan (baris
+    // pembayaran baru di form order) ikut diformat. Fase capture agar nilai
+    // sudah rapi sebelum dibaca listener lain.
+    document.addEventListener('input', function (event) {
+        if (isMoneyInput(event.target)) formatInput(event.target);
+    }, true);
+    document.addEventListener('focusout', function (event) {
+        if (isMoneyInput(event.target)) event.target.value = format(event.target.value);
+    }, true);
 
     window.RupiahFormat = {
         parse: parse,
         format: format
     };
-
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
-    }
 })();

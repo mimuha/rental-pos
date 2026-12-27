@@ -49,6 +49,9 @@ Halaman utama menampilkan ringkasan bulan berjalan:
 - Inline pembayaran multi-metode
 - **Biaya tambahan otomatis** — field `additional_fee` + `additional_fee_description` otomatis membuat record `OtherExpense` (jenis "Biaya Operasional Perjalanan") dengan status: Direncanakan → Dikerjakan → Selesai, mengikuti status order rental; `payee` otomatis terisi nama pelanggan
 - **Sinkronisasi status kendaraan** — saat order diaktifkan, status kendaraan otomatis berubah dari Tersedia → Disewa; saat order diselesaikan/dibatalkan, status kendaraan otomatis kembali ke Tersedia
+- Unit berstatus Perawatan/Tidak aktif tidak bisa diaktifkan; order yang selesai lebih awal (waktu kembali diisi) membebaskan jadwal
+- Waktu kembali tidak boleh sebelum mulai sewa; diskon tidak boleh melebihi subtotal ditambah biaya tambahan
+- Menghapus order draf ikut menghapus biaya otomatisnya yang masih direncanakan
 
 ## Pembayaran
 

@@ -84,6 +84,8 @@ def export_selected_to_csv(modeladmin, request, queryset):
                 val = getattr(obj, f.name)
             except Exception:
                 val = ''
+            if isinstance(val, datetime) and timezone.is_aware(val):
+                val = timezone.localtime(val)
             # callables
             if callable(val):
                 try:
@@ -949,7 +951,7 @@ def financial_report_csv(request):
     for p in payments_qs:
         writer.writerow([
             'Pembayaran',
-            p.payment_date.strftime('%Y-%m-%d'),
+            timezone.localtime(p.payment_date).strftime('%Y-%m-%d'),
             getattr(p, 'invoice_number', getattr(p.rental, 'invoice_number', '')),
             p.notes,
             p.amount,
@@ -961,7 +963,7 @@ def financial_report_csv(request):
         is_planned = o.status == OtherExpense.Status.PLANNED
         writer.writerow([
             f'Biaya Lain ({o.get_status_display()})' if is_planned else 'Biaya Lain',
-            o.expense_date.strftime('%Y-%m-%d'),
+            timezone.localtime(o.expense_date).strftime('%Y-%m-%d'),
             getattr(o, 'invoice_number', getattr(o, 'reference_number', '')),
             o.description,
             '',
@@ -973,7 +975,7 @@ def financial_report_csv(request):
         is_planned = m.status == VehicleMaintenance.Status.PLANNED
         writer.writerow([
             f'Maintenance ({m.get_status_display()})' if is_planned else 'Maintenance',
-            m.maintenance_date.strftime('%Y-%m-%d'),
+            timezone.localtime(m.maintenance_date).strftime('%Y-%m-%d'),
             m.vendor.name if m.vendor else '',
             m.issue_description,
             '',
@@ -1050,7 +1052,10 @@ def vehicle_photo_update_order(request, vehicle_id, photo_id):
     photo = get_object_or_404(VehiclePhoto, pk=photo_id, vehicle=vehicle)
     new_order = request.POST.get("order")
     if new_order is not None:
-        photo.order = int(new_order)
+        try:
+            photo.order = int(new_order)
+        except ValueError:
+            return JsonResponse({'ok': False, 'error': 'Urutan harus berupa angka.'}, status=400)
         photo.save(update_fields=["order"])
     return JsonResponse({"ok": True})
 

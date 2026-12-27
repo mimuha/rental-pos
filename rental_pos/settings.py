@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -182,9 +183,16 @@ USE_TZ = True
 STATIC_URL = '/static/'
 
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+# Nama file berisi hash isinya, sehingga WhiteNoise memberi cache jangka panjang.
+# Test dijalankan tanpa collectstatic (tanpa manifest), jadi pakai storage biasa.
+_RUNNING_TESTS = sys.argv[1:2] == ['test']
 STORAGES = {
     "staticfiles": {
-        "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if _RUNNING_TESTS
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
     },
 }
 # Saat produksi cukup layani dari STATIC_ROOT (hasil collectstatic);

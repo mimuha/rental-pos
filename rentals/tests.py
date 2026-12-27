@@ -20,7 +20,8 @@ from django.utils import timezone
 
 from .admin import RentalAdmin, rental_admin_app_index
 from .dashboard import (
-    apply_rental_menu_groups, get_attention_items, get_dashboard_context, group_rental_menu,
+    apply_rental_menu_groups, get_attention_items, get_dashboard_context,
+    get_money_series, get_unpaid_completed_rentals, group_rental_menu,
 )
 from .forms import RupiahField, RupiahWidget
 from .middleware import LoginRateLimitMiddleware
@@ -1744,3 +1745,156 @@ class SevereBugRegressionTests(TestCase):
         self.assertEqual(attention['outstanding_total'], Decimal('200000'))
         url = reverse('admin:rentals_rental_changelist') + '?status__in=active,completed'
         self.assertContains(self.client.get(url), rental.invoice_number)
+
+
+class UnpaidCompletedQueryTests(TestCase):
+    """Saringan di database harus sejalan dengan `Rental.remaining_amount`."""
+
+    def test_database_filter_matches_billing_rules(self):
+        customer = Customer.objects.create(
+            full_name='Uji Saring', identity_number='ID-SARING', phone_number='0812', address='Bandung',
+        )
+        vehicle = Vehicle.objects.create(
+            category=VehicleCategory.objects.create(name='MPV Saring'), plate_number='B1SRG',
+            brand='Toyota', model='Avanza', year=2024, transmission=Vehicle.Transmission.MANUAL,
+            fuel_type=Vehicle.FuelType.GASOLINE, daily_rate=Decimal('100000'), odometer=10,
+        )
+        start = timezone.make_aware(datetime(2030, 3, 1, 9))
+        day = timedelta(days=1)
+
+        # (nama, rencana kembali, waktu kembali, biaya tambahan, diskon, dibayar, masih berutang)
+        cases = [
+            ('belum-bayar', 2 * day, None, 0, 0, [], True),
+            ('lunas-dicicil', 2 * day, None, 0, 0, ['50000', '150000'], False),
+            ('lebih-bayar', day, None, 0, 0, ['150000'], False),
+            ('lewat-semenit', day + timedelta(minutes=1), None, 0, 0, ['100000'], True),
+            ('telat-kembali', day, 3 * day, 0, 0, ['100000'], True),
+            ('kembali-cepat', 3 * day, day, 0, 0, ['100000'], False),
+            ('biaya-tambahan', day, None, 25000, 0, ['100000'], True),
+            ('diskon', day, None, 0, 25000, ['75000'], False),
+            ('selisih-pecahan', day, None, 0, 0, ['99999.80'], False),
+        ]
+        expected = set()
+        for name, due, returned, fee, discount, payments, owes in cases:
+            rental = Rental.objects.bulk_create([Rental(
+                customer=customer, vehicle=vehicle, invoice_number=name, status=Rental.Status.COMPLETED,
+                start_at=start, expected_return_at=start + due,
+                returned_at=start + returned if returned else None, start_odometer=10,
+                daily_rate=Decimal('100000'), additional_fee=fee, discount_amount=discount,
+            )])[0]
+            Payment.objects.bulk_create([
+                Payment(rental=rental, method='cash', amount=Decimal(amount), invoice_number=f'{name}-{index}')
+                for index, amount in enumerate(payments)
+            ])
+            self.assertEqual(rental.remaining_amount > 0, owes, name)
+            if owes:
+                expected.add(name)
+
+        fetched = {r.invoice_number for r in get_unpaid_completed_rentals()}
+        # Selisih pecahan boleh lolos saringan; dibuang lagi oleh remaining_amount.
+        self.assertEqual(fetched - {'selisih-pecahan'}, expected)
+        self.assertEqual(get_attention_items()['unpaid_count'], len(expected))
+
+
+@override_settings(SECURE_SSL_REDIRECT=False, DASHBOARD_CACHE_SECONDS=0)
+class MediumBugRegressionTests(TestCase):
+    setUp = SevereBugRegressionTests.setUp
+    make_vehicle = SevereBugRegressionTests.make_vehicle
+    make_rental = SevereBugRegressionTests.make_rental
+    set_status = SevereBugRegressionTests.set_status
+
+    def at(self, day, hour=9):
+        return timezone.make_aware(datetime(2030, 3, day, hour))
+
+    def complete_early(self):
+        rental = self.make_rental()
+        rental.expected_return_at = self.at(20)
+        rental.save()
+        self.set_status(rental, Rental.Status.ACTIVE)
+        rental.returned_at = self.at(2)
+        rental.save()
+        self.set_status(rental, Rental.Status.COMPLETED)
+        return rental
+
+    def events(self, **params):
+        return self.client.get(reverse('admin:rental_booking_calendar_events'), params).json()
+
+    def test_dashboard_expense_skips_planned_like_report(self):
+        self.make_rental(additional_fee=Decimal('50000'))
+        self.assertEqual(get_money_series(2030, 3)[-1]['expense'], 0)
+
+    def test_report_csv_uses_local_date(self):
+        Payment.objects.create(
+            rental=self.make_rental(), method='cash', amount=1, payment_date=self.at(1, 2),
+        )
+        body = self.client.get(
+            reverse('admin:rental_financial_report_export'),
+            {'start_date': '2030-03-01', 'end_date': '2030-03-31'},
+        ).content.decode()
+        self.assertIn('Pembayaran,2030-03-01,', body)
+
+    def test_rented_vehicle_is_free_on_unbooked_dates(self):
+        self.set_status(self.make_rental(), Rental.Status.ACTIVE)
+        events = self.events(start='2030-05-01', end='2030-06-01', status='available')
+        self.assertEqual(len(events), 1)
+
+    def test_overdue_vehicle_is_not_free_today(self):
+        now = timezone.now()
+        rental = Rental.objects.create(
+            customer=self.customer, vehicle=self.vehicle, start_at=now - timedelta(days=5),
+            expected_return_at=now - timedelta(days=3), start_odometer=10,
+            daily_rate=Decimal('100000'),
+        )
+        self.set_status(rental, Rental.Status.ACTIVE)
+        today = timezone.localdate()
+        events = self.events(
+            start=today.isoformat(), end=(today + timedelta(days=3)).isoformat(), status='available',
+        )
+        self.assertEqual([e['start'] for e in events], [(today + timedelta(days=1)).isoformat()])
+
+    def test_early_return_frees_the_slot_and_stays_editable(self):
+        first = self.complete_early()
+        second = Rental.objects.create(
+            customer=self.customer, vehicle=self.vehicle, start_at=self.at(5),
+            expected_return_at=self.at(7), start_odometer=10, daily_rate=Decimal('100000'),
+        )
+        self.set_status(second, Rental.Status.ACTIVE)
+        first.notes = 'diubah setelah unit dibooking lagi'
+        first.full_clean()
+
+    def test_unusable_vehicle_cannot_be_activated(self):
+        rental = self.make_rental()
+        self.vehicle.status = Vehicle.Status.INACTIVE
+        self.vehicle.save()
+        with self.assertRaises(ValidationError):
+            self.set_status(Rental.objects.get(pk=rental.pk), Rental.Status.ACTIVE)
+
+    def test_completion_keeps_maintenance_status(self):
+        rental = self.make_rental()
+        self.set_status(rental, Rental.Status.ACTIVE)
+        Vehicle.objects.filter(pk=self.vehicle.pk).update(status=Vehicle.Status.MAINTENANCE)
+        rental = Rental.objects.get(pk=rental.pk)
+        rental.notes = 'tetap bisa diedit'
+        rental.save()
+        self.set_status(rental, Rental.Status.COMPLETED)
+        self.vehicle.refresh_from_db()
+        self.assertEqual(self.vehicle.status, Vehicle.Status.MAINTENANCE)
+
+    def test_invalid_discount_and_return_time_are_rejected(self):
+        rental = self.make_rental()
+        rental.discount_amount = Decimal('999999')
+        rental.returned_at = self.at(1) - timedelta(days=1)
+        with self.assertRaises(ValidationError) as error:
+            rental.full_clean()
+        self.assertEqual(
+            set(error.exception.message_dict), {'discount_amount', 'returned_at'},
+        )
+
+    def test_deleting_draft_removes_its_planned_expense(self):
+        self.make_rental(additional_fee=Decimal('50000')).delete()
+        self.assertFalse(OtherExpense.objects.exists())
+
+    def test_non_numeric_photo_order_is_a_bad_request(self):
+        photo = VehiclePhoto.objects.create(vehicle=self.vehicle, url='https://example.com/a.jpg')
+        url = reverse('admin:vehicle_photo_update_order', args=[self.vehicle.pk, photo.pk])
+        self.assertEqual(self.client.post(url, {'order': 'abc'}).status_code, 400)

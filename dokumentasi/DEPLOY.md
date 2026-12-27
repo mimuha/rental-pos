@@ -53,7 +53,7 @@ Semua environment variable wajib diset di Render dashboard → Environment → E
 
 | Item | Keterangan |
 |------|------------|
-| Storage | `CompressedStaticFilesStorage` (non-manifest) |
+| Storage | `CompressedManifestStaticFilesStorage`: nama file ber-hash, di-cache browser jangka panjang. Saat `manage.py test` memakai storage biasa |
 | Finder | `WHITENOISE_USE_FINDERS` mengikuti `DJANGO_DEBUG` — saat produksi file dilayani dari `STATIC_ROOT` (hasil `collectstatic`), sehingga build command wajib menjalankan `collectstatic`. |
 | Command | `collectstatic --noinput` di build command (wajib, karena finder nonaktif di produksi) |
 

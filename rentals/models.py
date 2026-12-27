@@ -452,6 +452,17 @@ class Rental(TimeStampedModel):
                 'expected_return_at': 'Rencana kembali harus setelah mulai sewa.',
             })
 
+        errors = {}
+        if self.start_at and self.returned_at and self.returned_at < self.start_at:
+            errors['returned_at'] = 'Waktu kembali tidak boleh sebelum mulai sewa.'
+        if self.start_at and self.daily_rate is not None and self.discount_amount:
+            if self.subtotal + (self.additional_fee or 0) < self.discount_amount:
+                errors['discount_amount'] = 'Diskon tidak boleh melebihi subtotal ditambah biaya tambahan.'
+        if errors:
+            raise ValidationError(errors)
+
+        self._validate_vehicle_usable()
+
         if self.status == Rental.Status.ACTIVE and self.vehicle_id:
             # Satu unit hanya boleh punya satu order aktif; order aktif
             # sebelumnya harus diselesaikan (atau dibatalkan) lebih dulu.
@@ -476,10 +487,14 @@ class Rental(TimeStampedModel):
 
         overlapping_rentals = Rental.objects.filter(
             vehicle_id=self.vehicle_id,
-            start_at__lt=self.expected_return_at,
+            start_at__lt=self.occupied_until,
             expected_return_at__gt=self.start_at,
         ).exclude(
             status__in=[Rental.Status.DRAFT, Rental.Status.CANCELLED],
+        ).exclude(
+            # Unit yang sudah dikembalikan lebih awal boleh dibooking lagi.
+            status=Rental.Status.COMPLETED,
+            returned_at__lte=self.start_at,
         )
         if self.pk:
             overlapping_rentals = overlapping_rentals.exclude(pk=self.pk)
@@ -488,6 +503,31 @@ class Rental(TimeStampedModel):
             raise ValidationError({
                 'vehicle': 'Kendaraan sudah memiliki booking pada rentang tanggal tersebut.',
             })
+
+    @property
+    def occupied_until(self):
+        """Kapan unit bebas lagi: lebih awal bila order selesai sebelum rencana."""
+        if self.status == Rental.Status.COMPLETED and self.returned_at and self.expected_return_at:
+            return min(self.returned_at, self.expected_return_at)
+        return self.expected_return_at
+
+    def _validate_vehicle_usable(self):
+        """Unit perawatan/tidak aktif tidak boleh mulai dipakai order aktif."""
+        if self.status != Rental.Status.ACTIVE or not self.vehicle_id:
+            return
+        if self.vehicle.status not in (Vehicle.Status.MAINTENANCE, Vehicle.Status.INACTIVE):
+            return
+        # Order yang sudah berjalan dengan unit ini tetap boleh diedit.
+        if self.pk and Rental.objects.filter(
+            pk=self.pk, status=Rental.Status.ACTIVE, vehicle_id=self.vehicle_id,
+        ).exists():
+            return
+        raise ValidationError({
+            'vehicle': (
+                f'Kendaraan berstatus "{self.vehicle.get_status_display()}" '
+                'sehingga order tidak dapat diaktifkan.'
+            ),
+        })
 
     @classmethod
     def generate_invoice_number(cls, year):

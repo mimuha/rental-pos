@@ -147,7 +147,7 @@ def booking_calendar_events(request):
 
     for rental in confirmed_rentals:
         rental_start = max(_local_date(rental.start_at), start_date)
-        rental_end = min(_exclusive_end_date(rental.expected_return_at), end_date)
+        rental_end = min(_exclusive_end_date(rental.occupied_until), end_date)
         busy_dates_by_vehicle.setdefault(rental.vehicle_id, set()).update(_date_range(rental_start, rental_end))
 
     if status in ('', 'rented', 'draft'):
@@ -169,7 +169,7 @@ def booking_calendar_events(request):
             else:
                 kind = 'active'
             rental_start = max(_local_date(rental.start_at), start_date)
-            rental_end = min(_exclusive_end_date(rental.expected_return_at), end_date)
+            rental_end = min(_exclusive_end_date(rental.occupied_until), end_date)
             change_url = reverse('admin:rentals_rental_change', args=[rental.pk])
             payment_url = f"{reverse('admin:rentals_payment_add')}?rental={rental.pk}"
             period = (
@@ -256,7 +256,21 @@ def booking_calendar_events(request):
             })
 
     if status in ('', 'available'):
-        available_vehicles = vehicle_qs.filter(status=Vehicle.Status.AVAILABLE)
+        # Unit yang sedang disewa tetap bisa dibooking untuk tanggal lain.
+        available_vehicles = vehicle_qs.exclude(
+            status__in=[Vehicle.Status.MAINTENANCE, Vehicle.Status.INACTIVE],
+        )
+        # Order aktif yang telat kembali: unit belum ada sampai hari ini.
+        overdue = Rental.objects.filter(
+            vehicle_id__in=vehicle_ids,
+            status=Rental.Status.ACTIVE,
+            expected_return_at__lt=timezone.now(),
+        ).values_list('vehicle_id', 'start_at')
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        for overdue_vehicle_id, overdue_start in overdue:
+            busy_dates_by_vehicle.setdefault(overdue_vehicle_id, set()).update(_date_range(
+                max(_local_date(overdue_start), start_date), min(tomorrow, end_date),
+            ))
         for vehicle in available_vehicles:
             busy_dates = busy_dates_by_vehicle.get(vehicle.pk, set())
             for free_start, free_end in _free_date_ranges(start_date, end_date, busy_dates):
